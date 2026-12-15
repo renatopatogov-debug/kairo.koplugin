@@ -3,5 +3,5 @@ return {
     name = "kairo",
     fullname = _("Kairo Manga"),
     description = _("Leia mangás no Kindle via MangaDex, MangaLivre, MangaLer e KakaManga."),
-    version = "1.0.0",
+    version = "1.1.0",
 }
