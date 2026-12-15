@@ -41,9 +41,14 @@ function M.buildQueryString(params)
     return table.concat(parts, "&")
 end
 
--- Gzip decompression using KOReader's bundled libz via FFI
+-- Gzip decompression using KOReader's bundled libz via FFI.
+-- NOTE: `ffi/loadlib` MUST be required here: it is a KOReader module that
+-- *defines* `ffi.loadlib` as a field on the ffi table. It does not exist on
+-- the raw LuaJIT ffi table, so without this require the pcall below would
+-- always fail and gzip support would be silently disabled.
 local libz_ok, libz = pcall(function()
-    require("ffi/zlib_h")
+    require("ffi/zlib_h")   -- FFI declarations: uncompress, uLongf, Bytef...
+    require("ffi/loadlib")  -- defines ffi.loadlib (monolibtic + libs/ search)
     return ffi.loadlib("z", 1)
 end)
 local ZLIB_HEADER = "\x78\x9c"

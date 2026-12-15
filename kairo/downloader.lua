@@ -161,6 +161,18 @@ function M.downloadChapter(manga, chapter)
         return nil, "Falha ao baixar todas as páginas"
     end
 
+    -- Nunca empacotar um capítulo pela metade: um CBZ com páginas faltando
+    -- seria tratado como "já baixado" para sempre pelo Storage, e o leitor
+    -- não mostraria nenhum aviso de página ausente.
+    if #entries < total then
+        cleanupDir(tmp_dir)
+        Trapper:clear()
+        return nil, string.format(
+            "Download incompleto: %d de %d páginas baixadas. Tente novamente.",
+            #entries, total
+        )
+    end
+
     Trapper:info(string.format("%s: empacotando CBZ (%d páginas)...", label, #entries), false, true)
     local packed, pack_err = Cbz.createFromFiles(entries, cbz_path)
     cleanupDir(tmp_dir)
