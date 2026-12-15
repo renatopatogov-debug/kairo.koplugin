@@ -4,6 +4,7 @@ local Button = require("ui/widget/button")
 local ButtonDialog = require("ui/widget/buttondialog")
 local ButtonTable = require("ui/widget/buttontable")
 local CenterContainer = require("ui/widget/container/centercontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
 local DataStorage = require("datastorage")
 local Device = require("device")
 local Font = require("ui/font")
@@ -457,13 +458,13 @@ function MangaDetailWidget:build()
                     end,
                 },
                 {
-                    text = "⇄ Fonte",
+                    text = "Fonte",
                     callback = function()
                         self:openSourcePicker()
                     end,
                 },
                 {
-                    text = "⬇ +5 Caps",
+                    text = "+5 Caps",
                     enabled = #chapters > 0,
                     callback = function()
                         self:downloadNextFive(last_read)
@@ -1002,48 +1003,67 @@ end
 -- Busca, Populares, Favoritos, Histórico e Configurações
 --------------------------------------------------------------------------------
 
-function M.openSearch()
-    local dlg
-    dlg = InputDialog:new{
-        title = "Buscar Mangá",
-        input = "",
-        input_hint = "Ex: Solo Leveling, One Piece, Berserk...",
-        buttons = {
-            {
+--- Busca com paginação por lotes de 20.
+-- openSearch()            -> abre o diálogo de entrada
+-- openSearch(q, offset)   -> executa a busca e mostra a grade
+function M.openSearch(query, offset)
+    offset = offset or 0
+    if not query then
+        local dlg
+        dlg = InputDialog:new{
+            title = "Buscar Mangá",
+            input = "",
+            input_hint = "Ex: Solo Leveling, One Piece, Berserk...",
+            buttons = {
                 {
-                    text = "Cancelar",
-                    callback = function() UIManager:close(dlg) end,
-                },
-                {
-                    text = "Buscar",
-                    is_enter_default = true,
-                    callback = function()
-                        local q = dlg:getInputText()
-                        UIManager:close(dlg)
-                        if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then return end
-                        Net.runWhenOnlineFast(function()
-                            Trapper:wrap(function()
-                                local infomsg = InfoMessage:new{ text = "Buscando: " .. q .. "..." }
-                                UIManager:show(infomsg)
-                                UIManager:forceRePaint()
-                                local include_wp = Storage.getPref("include_wp_search", true)
-                                local results, err = SourceMgr.search(q, 0, 20, include_wp, infomsg)
-                                UIManager:close(infomsg)
-                                if err == "CANCELLED" then return end
-                                if not results then
-                                    showMsg("Erro na busca:\n" .. tostring(err), 4)
-                                    return
-                                end
-                                showMangaList("Busca: " .. q, results)
-                            end)
-                        end)
-                    end,
+                    {
+                        text = "Cancelar",
+                        callback = function() UIManager:close(dlg) end,
+                    },
+                    {
+                        text = "Buscar",
+                        is_enter_default = true,
+                        callback = function()
+                            local q = dlg:getInputText()
+                            UIManager:close(dlg)
+                            if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then return end
+                            M.openSearch(q, 0)
+                        end,
+                    },
                 },
             },
-        },
-    }
-    UIManager:show(dlg)
-    dlg:onShowKeyboard()
+        }
+        UIManager:show(dlg)
+        dlg:onShowKeyboard()
+        return
+    end
+
+    Net.runWhenOnlineFast(function()
+        Trapper:wrap(function()
+            local infomsg = InfoMessage:new{ text = "Buscando: " .. query .. "..." }
+            UIManager:show(infomsg)
+            UIManager:forceRePaint()
+            local include_wp = Storage.getPref("include_wp_search", true)
+            local results, err = SourceMgr.search(query, offset, 20, include_wp, infomsg)
+            UIManager:close(infomsg)
+            if err == "CANCELLED" then return end
+            if not results then
+                showMsg("Erro na busca:\n" .. tostring(err), 4)
+                return
+            end
+            local next_cb
+            if #results >= 20 then
+                next_cb = function()
+                    M.openSearch(query, offset + 20)
+                end
+            end
+            showMangaList(
+                string.format("Busca: %s (lote %d)", query, math.floor(offset / 20) + 1),
+                results,
+                next_cb
+            )
+        end)
+    end)
 end
 
 function M.openPopular(sort, offset, title_prefix)
@@ -1109,6 +1129,79 @@ function M.openHistory()
     end
     hist_menu = makeMenu("Histórico de Leitura", items)
     UIManager:show(hist_menu)
+end
+
+--------------------------------------------------------------------------------
+-- Biblioteca offline: capítulos baixados (.cbz), sem precisar de Wi-Fi
+--------------------------------------------------------------------------------
+
+function M.openLibrary()
+    local lib = Storage.getDownloadedMangas()
+    if #lib == 0 then
+        showMsg("Nenhum capítulo baixado ainda.\n\nOs downloads ficam em koreader/kairo_downloads/ e podem ser lidos sem Wi-Fi. Segure em uma capa para favoritar e use \"+5 Caps\" para baixar em lote.", 5)
+        return
+    end
+    local library_menu
+    local items = {}
+    for _, manga_entry in ipairs(lib) do
+        items[#items + 1] = {
+            text = manga_entry.title,
+            mandatory = string.format("%d cap. • %.1f MB",
+                #manga_entry.chapters, manga_entry.total_size / (1024 * 1024)),
+            callback = function()
+                M.openLibraryManga(manga_entry, library_menu)
+            end,
+            hold_callback = function()
+                UIManager:show(ConfirmBox:new{
+                    text = "Apagar TODOS os downloads de\n" .. manga_entry.title .. "?",
+                    ok_text = "Apagar",
+                    cancel_text = "Cancelar",
+                    ok_callback = function()
+                        Storage.deleteMangaDownloads(manga_entry.dir)
+                        showMsg("Downloads apagados.", 2)
+                        closeWidget(library_menu)
+                        M.openLibrary()
+                    end,
+                })
+            end,
+        }
+    end
+    library_menu = makeMenu("Biblioteca Offline (" .. tostring(#lib) .. ")", items)
+    UIManager:show(library_menu)
+end
+
+function M.openLibraryManga(entry, parent_menu)
+    local ch_menu
+    local items = {}
+    for _, ch in ipairs(entry.chapters) do
+        local label = ch.number and ("Cap. " .. tostring(ch.number)) or ch.name:gsub("%.cbz$", "")
+        local src_tag = ch.source and (" • " .. tostring(ch.source)) or ""
+        items[#items + 1] = {
+            text = label,
+            mandatory = string.format("%.1f MB%s", ch.size / (1024 * 1024), src_tag),
+            callback = function()
+                openCbzInReader(ch.path)
+            end,
+            hold_callback = function()
+                UIManager:show(ConfirmBox:new{
+                    text = "Apagar o arquivo\n" .. ch.name .. "?",
+                    ok_text = "Apagar",
+                    cancel_text = "Cancelar",
+                    ok_callback = function()
+                        os.remove(ch.path)
+                        showMsg("Capítulo apagado.", 2)
+                        closeWidget(ch_menu)
+                        if parent_menu and active_widgets[parent_menu] then
+                            closeWidget(parent_menu)
+                        end
+                        M.openLibrary()
+                    end,
+                })
+            end,
+        }
+    end
+    ch_menu = makeMenu(entry.title, items)
+    UIManager:show(ch_menu)
 end
 
 function M.openSettings()
@@ -1191,6 +1284,12 @@ function HomeHubWidget:build()
     local hist = Storage.getHistoryList()
     local pref_lang = Storage.getPref("preferred_lang", "pt-br")
 
+    -- Conta capítulos baixados para o atalho da Biblioteca offline
+    local lib_count = 0
+    for _, dl in ipairs(Storage.getDownloadedMangas()) do
+        lib_count = lib_count + #dl.chapters
+    end
+
     local title_bar = TitleBar:new{
         width = screen_w,
         title = "KAIRO MANGA",
@@ -1204,7 +1303,7 @@ function HomeHubWidget:build()
 
     -- Botão de busca em destaque
     local search_btn = Button:new{
-        text = "⌕  Buscar mangá por título...",
+        text = "Buscar mangá por título...",
         width = inner_w,
         bordersize = Size.border.thick,
         padding_v = Size.padding.large,
@@ -1289,33 +1388,39 @@ function HomeHubWidget:build()
         }
     end
 
-    -- Grade de navegação principal (2x2 + barra inferior)
+    -- Grade de navegação principal (3 linhas x 2 colunas)
+    -- NOTA: textos em linha única — o Button/TextWidget do KOReader não
+    -- suporta "\n" (renderizaria caracteres quebrados no e-ink).
     local nav_table = ButtonTable:new{
         width = inner_w,
         buttons = {
             {
                 {
-                    text = "★\nFavoritos (" .. tostring(#favs) .. ")",
+                    text = "Favoritos (" .. tostring(#favs) .. ")",
                     callback = function() M.openFavorites() end,
                 },
                 {
-                    text = "◷\nHistórico (" .. tostring(#hist) .. ")",
+                    text = "Histórico (" .. tostring(#hist) .. ")",
                     callback = function() M.openHistory() end,
                 },
             },
             {
                 {
-                    text = "▲\nPopulares",
+                    text = "Populares",
                     callback = function() M.openPopular("followed", 0, "Populares") end,
                 },
                 {
-                    text = "✦\nRecentes",
+                    text = "Recentes",
                     callback = function() M.openPopular("latest", 0, "Recentes") end,
                 },
             },
             {
                 {
-                    text = "⚙  Configurações do Kairo",
+                    text = "Biblioteca offline (" .. tostring(lib_count) .. ")",
+                    callback = function() M.openLibrary() end,
+                },
+                {
+                    text = "Configurações",
                     callback = function() M.openSettings() end,
                 },
             },
