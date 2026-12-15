@@ -134,4 +134,85 @@ function M.getHistoryList()
     return list
 end
 
+--------------------------------------------------------------------------------
+-- Biblioteca offline: capítulos baixados como .cbz em kairo_downloads/
+--------------------------------------------------------------------------------
+
+--- Lista todos os mangás com capítulos baixados, prontos para leitura offline.
+-- Retorna: { { title, dir, chapters = { {name, path, size, mtime, number, source} }, total_size } }
+function M.getDownloadedMangas()
+    local root = M.getDownloadsRoot()
+    local lib = {}
+    if lfs.attributes(root, "mode") ~= "directory" then return lib end
+
+    for entry in lfs.dir(root) do
+        if entry ~= "." and entry ~= ".." then
+            local dir = root .. "/" .. entry
+            if lfs.attributes(dir, "mode") == "directory" then
+                local chapters = {}
+                local total_size = 0
+                for f in lfs.dir(dir) do
+                    if f:sub(-4) == ".cbz" then
+                        local path = dir .. "/" .. f
+                        local attr = lfs.attributes(path)
+                        if attr and attr.mode == "file" and (attr.size or 0) > 0 then
+                            total_size = total_size + (attr.size or 0)
+                            -- Nome gerado por getChapterCbzPath: Cap_<num>_<source>_<id_tail>.cbz
+                            local num, src = f:match("^Cap_(.-)_(%w+)_%w+%.cbz$")
+                            chapters[#chapters + 1] = {
+                                name = f,
+                                path = path,
+                                size = attr.size or 0,
+                                mtime = attr.modification or 0,
+                                number = num,
+                                source = src,
+                            }
+                        end
+                    end
+                end
+                if #chapters > 0 then
+                    table.sort(chapters, function(a, b)
+                        local na = tonumber(a.number) or -1
+                        local nb = tonumber(b.number) or -1
+                        if na ~= nb then return na < nb end
+                        return a.name < b.name
+                    end)
+                    lib[#lib + 1] = {
+                        title = entry,
+                        dir = dir,
+                        chapters = chapters,
+                        total_size = total_size,
+                    }
+                end
+            end
+        end
+    end
+
+    table.sort(lib, function(a, b)
+        return a.title:lower() < b.title:lower()
+    end)
+    return lib
+end
+
+--- Remove um mangá inteiro da pasta de downloads (CBZs, .part e temporários).
+function M.deleteMangaDownloads(dir)
+    if lfs.attributes(dir, "mode") ~= "directory" then return false end
+    for entry in lfs.dir(dir) do
+        if entry ~= "." and entry ~= ".." then
+            local full = dir .. "/" .. entry
+            if lfs.attributes(full, "mode") == "directory" then
+                for sub in lfs.dir(full) do
+                    if sub ~= "." and sub ~= ".." then
+                        os.remove(full .. "/" .. sub)
+                    end
+                end
+                lfs.rmdir(full)
+            else
+                os.remove(full)
+            end
+        end
+    end
+    return (lfs.rmdir(dir) ~= nil)
+end
+
 return M
