@@ -120,8 +120,26 @@ function M.loadChapters(manga, preferred_lang, force_source, msg_or_widget)
         end
     end
 
+    -- Non-MangaDex direct/fallback sources (e.g. opened from history/favorites without wp_slug)
+    if manga.source == "kakamanga" then
+        local kaka_chs, k_err = KakaManga.findChaptersForManga(manga, msg_or_widget)
+        if k_err == "CANCELLED" then return {}, "kakamanga", "en", k_err end
+        if #kaka_chs > 0 then
+            return kaka_chs, "kakamanga", "en", nil
+        end
+    elseif manga.source and manga.source ~= "mangadex" then
+        local wp_site = WpManga.siteBySource(manga.source)
+        if wp_site then
+            local wp_chs, found_site, wp_err = WpManga.findChaptersForManga(manga, wp_site, msg_or_widget)
+            if wp_err == "CANCELLED" then return {}, wp_site.source_id, "pt-br", wp_err end
+            if #wp_chs > 0 and found_site then
+                return wp_chs, found_site.source_id, "pt-br", nil
+            end
+        end
+    end
+
     -- Cascade: MangaDex (preferred) -> WP PT-BR (MangaLivre/MangaLer) -> MangaDex EN -> KakaManga EN
-    if manga.source == "mangadex" then
+    if not manga.source or manga.source == "mangadex" then
         local chs, err = MangaDex.getChapters(manga.id, preferred_lang, msg_or_widget)
         if err == "CANCELLED" then return {}, "mangadex", preferred_lang, err end
         if chs and #chs > 0 then

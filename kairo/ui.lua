@@ -30,7 +30,7 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local lfs = require("libs/libkoreader-lfs")
-local socketutil = require("socketutil")
+local util = require("util")
 
 local Screen = Device.screen
 
@@ -51,8 +51,14 @@ local COVER_CACHE_DIR = DataStorage:getDataDir() .. "/cache/kairo_covers"
 
 local function ensureDir(path)
     if lfs.attributes(path, "mode") ~= "directory" then
-        lfs.mkdir(DataStorage:getDataDir() .. "/cache")
-        lfs.mkdir(path)
+        util.makePath(path)
+    end
+end
+
+local function refreshHome()
+    if home_widget and active_widgets[home_widget] then
+        home_widget:build()
+        UIManager:setDirty(home_widget, "ui")
     end
 end
 
@@ -175,33 +181,11 @@ end
 
 local function downloadCoverSync(url, dest_path)
     if not url or url == "" then return false end
-    local ltn12 = require("ltn12")
-    local http = require("socket.http")
-    local https = require("ssl.https")
-    local tmp_path = dest_path .. ".tmp"
-
-    local f = io.open(tmp_path, "wb")
-    if not f then return false end
-
-    local req_fn = url:match("^https://") and https.request or http.request
-    socketutil:set_timeout(4, 6)
-    local ok, _, code = pcall(req_fn, {
-        url = url,
-        sink = ltn12.sink.file(f),
-        headers = {
-            ["User-Agent"] = "KairoManga-KOReader/1.0",
-            ["Accept"] = "image/*",
-        },
-        redirect = true,
-    })
-    socketutil:reset_timeout()
-
-    if ok and tonumber(code) == 200 and isValidImageFile(tmp_path) then
-        os.remove(dest_path)
-        os.rename(tmp_path, dest_path)
+    local ok = Net.downloadFile(url, dest_path, { ["Accept"] = "image/*" }, 4, 8)
+    if ok and isValidImageFile(dest_path) then
         return true
     end
-    os.remove(tmp_path)
+    os.remove(dest_path)
     return false
 end
 
@@ -455,6 +439,7 @@ function MangaDetailWidget:build()
                         local now_fav = Storage.toggleFavorite(manga)
                         showMsg(now_fav and "Adicionado aos Favoritos!" or "Removido dos Favoritos.", 2)
                         self:refreshSelf()
+                        refreshHome()
                     end,
                 },
                 {
@@ -641,18 +626,34 @@ function MangaDetailWidget:downloadNextFive(last_read)
                 return
             end
             local done = 0
+            local failed = 0
+            local last_err
+            local cancelled = false
             for _, ch in ipairs(to_dl) do
                 local path, dl_err = Downloader.downloadChapter(manga, ch)
                 if dl_err == "CANCELLED" then
+                    cancelled = true
                     showMsg(string.format("Download cancelado (%d/%d concluídos).", done, #to_dl), 3)
                     break
                 elseif path then
                     done = done + 1
+                else
+                    failed = failed + 1
+                    last_err = dl_err
                 end
             end
             if done > 0 then
-                showMsg(string.format("Concluído: %d capítulo(s) baixado(s)!", done), 3)
+                if not cancelled then
+                    if failed > 0 then
+                        showMsg(string.format("Baixados %d capítulo(s); %d falhou(aram):\n%s", done, failed, tostring(last_err or "erro")), 4)
+                    else
+                        showMsg(string.format("Concluído: %d capítulo(s) baixado(s)!", done), 3)
+                    end
+                end
                 self:refreshSelf()
+                refreshHome()
+            elseif not cancelled and failed > 0 then
+                showMsg("Erro ao baixar capítulos:\n" .. tostring(last_err or "Falha no download"), 4)
             end
         end)
     end)
@@ -771,6 +772,7 @@ local MangaGridWidget = InputContainer:extend{
     title = "Catálogo",
     mangas = nil,
     has_next_cb = nil,
+    has_prev_cb = nil,
     page = 1,
     cols = 3,
     rows = 2,
@@ -844,12 +846,17 @@ function MangaGridWidget:build()
     -- Rodapé de paginação
     local footer_buttons = {
         {
-            text = "‹ Anterior",
-            enabled = self.page > 1,
+            text = (self.page == 1 and self.has_prev_cb) and "‹‹ Lote ant." or "‹ Anterior",
+            enabled = (self.page > 1) or (self.has_prev_cb ~= nil),
             callback = function()
-                self.page = self.page - 1
-                self:build()
-                UIManager:setDirty(self, "ui")
+                if self.page > 1 then
+                    self.page = self.page - 1
+                    self:build()
+                    UIManager:setDirty(self, "ui")
+                elseif self.has_prev_cb then
+                    closeWidget(self)
+                    self.has_prev_cb()
+                end
             end,
         },
         {
@@ -990,11 +997,12 @@ function MangaGridWidget:build()
     self:fetchMissingCoversForCurrentPage()
 end
 
-local function showMangaList(title, mangas, has_next_cb)
+local function showMangaList(title, mangas, has_next_cb, has_prev_cb)
     local grid = trackWidget(MangaGridWidget:new{
         title = title,
         mangas = mangas or {},
         has_next_cb = has_next_cb,
+        has_prev_cb = has_prev_cb,
     })
     UIManager:show(grid)
 end
@@ -1051,6 +1059,12 @@ function M.openSearch(query, offset)
                 showMsg("Erro na busca:\n" .. tostring(err), 4)
                 return
             end
+            local prev_cb
+            if offset >= 20 then
+                prev_cb = function()
+                    M.openSearch(query, offset - 20)
+                end
+            end
             local next_cb
             if #results >= 20 then
                 next_cb = function()
@@ -1060,7 +1074,8 @@ function M.openSearch(query, offset)
             showMangaList(
                 string.format("Busca: %s (lote %d)", query, math.floor(offset / 20) + 1),
                 results,
-                next_cb
+                next_cb,
+                prev_cb
             )
         end)
     end)
@@ -1080,13 +1095,19 @@ function M.openPopular(sort, offset, title_prefix)
                 showMsg("Erro ao carregar:\n" .. tostring(err), 4)
                 return
             end
+            local prev_cb
+            if offset >= 20 then
+                prev_cb = function()
+                    M.openPopular(sort, offset - 20, title_prefix)
+                end
+            end
             local next_cb
             if #results >= 20 then
                 next_cb = function()
                     M.openPopular(sort, offset + 20, title_prefix)
                 end
             end
-            showMangaList(string.format("%s (lote %d)", title_prefix, math.floor(offset / 20) + 1), results, next_cb)
+            showMangaList(string.format("%s (lote %d)", title_prefix, math.floor(offset / 20) + 1), results, next_cb, prev_cb)
         end)
     end)
 end
@@ -1160,7 +1181,10 @@ function M.openLibrary()
                         Storage.deleteMangaDownloads(manga_entry.dir)
                         showMsg("Downloads apagados.", 2)
                         closeWidget(library_menu)
-                        M.openLibrary()
+                        refreshHome()
+                        if #Storage.getDownloadedMangas() > 0 then
+                            M.openLibrary()
+                        end
                     end,
                 })
             end,
@@ -1180,6 +1204,7 @@ function M.openLibraryManga(entry, parent_menu)
             text = label,
             mandatory = string.format("%.1f MB%s", ch.size / (1024 * 1024), src_tag),
             callback = function()
+                closeAllWidgets()
                 openCbzInReader(ch.path)
             end,
             hold_callback = function()
@@ -1189,12 +1214,27 @@ function M.openLibraryManga(entry, parent_menu)
                     cancel_text = "Cancelar",
                     ok_callback = function()
                         os.remove(ch.path)
+                        local has_more_cbz = false
+                        if lfs.attributes(entry.dir, "mode") == "directory" then
+                            for f in lfs.dir(entry.dir) do
+                                if f:sub(-4) == ".cbz" then
+                                    has_more_cbz = true
+                                    break
+                                end
+                            end
+                        end
+                        if not has_more_cbz then
+                            Storage.deleteMangaDownloads(entry.dir)
+                        end
                         showMsg("Capítulo apagado.", 2)
                         closeWidget(ch_menu)
                         if parent_menu and active_widgets[parent_menu] then
                             closeWidget(parent_menu)
                         end
-                        M.openLibrary()
+                        refreshHome()
+                        if #Storage.getDownloadedMangas() > 0 then
+                            M.openLibrary()
+                        end
                     end,
                 })
             end,

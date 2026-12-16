@@ -44,7 +44,8 @@ end
 
 function M.isChapterDownloaded(manga, chapter)
     local path = M.getChapterCbzPath(manga, chapter)
-    return lfs.attributes(path, "mode") == "file"
+    local attr = lfs.attributes(path)
+    return attr ~= nil and attr.mode == "file" and (attr.size or 0) > 0
 end
 
 function M.getPref(key, default)
@@ -104,6 +105,7 @@ function M.markChapterRead(manga, chapter)
     hist[manga.id] = {
         manga_id = manga.id,
         title = manga.title,
+        cover_url = manga.cover_url,
         alt_pt_br = manga.alt_pt_br,
         alt_en = manga.alt_en,
         wp_site_key = manga.wp_site_key,
@@ -158,7 +160,7 @@ function M.getDownloadedMangas()
                         if attr and attr.mode == "file" and (attr.size or 0) > 0 then
                             total_size = total_size + (attr.size or 0)
                             -- Nome gerado por getChapterCbzPath: Cap_<num>_<source>_<id_tail>.cbz
-                            local num, src = f:match("^Cap_(.-)_(%w+)_%w+%.cbz$")
+                            local num, src = f:match("^Cap_(.-)_([^_]+)_[^_]+%.cbz$")
                             chapters[#chapters + 1] = {
                                 name = f,
                                 path = path,

@@ -110,8 +110,12 @@ local function zlib_uncompress_gzip(gzip_data, max_datalen)
     if res == -5 and init_len < max_datalen then -- Z_BUF_ERROR
         res, buf, actual_len = try_uncompress(max_datalen)
     end
-    if res == 0 or (res == -3 and actual_len > 0) then
-        return ffi.string(buf, actual_len)
+    local out_len = tonumber(actual_len) or 0
+    -- libz.uncompress expects a 4-byte Adler-32 trailer, whereas gzip ends with
+    -- CRC32+ISIZE, so a complete gzip stream returns Z_DATA_ERROR (-3) at the
+    -- trailer boundary. Confirming out_len == isize rules out truncated bodies.
+    if res == 0 or (res == -3 and out_len > 0 and (isize == 0 or out_len == isize)) then
+        return ffi.string(buf, out_len)
     end
     return nil, "Zlib uncompress error: " .. tostring(res)
 end
